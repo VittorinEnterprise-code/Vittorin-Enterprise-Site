@@ -2,6 +2,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { ensureDatabaseSchema, getD1Binding, getDb } from "@/db";
 import { products } from "@/db/schema";
 import { defaultAtelierContent } from "./atelier-content";
+import { ATELIER_TOKEN_PATTERN } from "./atelier-links";
 import { productSaveStatement } from "./catalog-products";
 import { sha256Hex } from "./payment-security";
 import { parseAccessProducts } from "./product-offers";
@@ -64,7 +65,7 @@ export async function saveAtelierContent(content: SiteContent) {
 
 export type AtelierGrant = { id: string; productId: string | null };
 export async function readAtelierGrant(db: D1Database, token: string, now = Date.now()) {
-  if (!/^[a-f0-9]{64}$/.test(token)) return null;
+  if (!ATELIER_TOKEN_PATTERN.test(token)) return null;
   return db.prepare(`SELECT id, product_id AS productId FROM atelier_links
     WHERE token_hash=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) LIMIT 1`)
     .bind(await sha256Hex(token), now).first<AtelierGrant>();

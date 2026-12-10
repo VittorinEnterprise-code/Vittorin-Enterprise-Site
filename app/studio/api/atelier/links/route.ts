@@ -4,6 +4,7 @@ import { ensureAtelierSchema } from "@/lib/atelier-store";
 import { atelierJson, atelierMutationAllowed, requireAtelierOwner } from "@/lib/atelier-http";
 import { sha256Hex } from "@/lib/payment-security";
 import { readBoundedJson } from "@/lib/mercado-pago";
+import { createAtelierToken } from "@/lib/atelier-links";
 
 export async function GET() {
   const denied = await requireAtelierOwner(); if (denied) return denied;
@@ -20,11 +21,11 @@ export async function POST(request: Request) {
   if (!parsed.success) return atelierJson({ error: "Revise o produto, nome e validade do link." }, 400);
   await ensureAtelierSchema(); const db = getD1Binding(), data = parsed.data;
   if (data.productId && !await db.prepare("SELECT id FROM products WHERE id=? AND catalog_scope='atelier' AND archived=0 AND is_visible=1").bind(data.productId).first()) return atelierJson({ error: "Salve e torne o produto visível no Atelier antes de compartilhar." }, 400);
-  const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (v) => v.toString(16).padStart(2, "0")).join("");
+  const token = createAtelierToken();
   const id = crypto.randomUUID(), now = Date.now();
   await db.prepare("INSERT INTO atelier_links (id, token_hash, product_id, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
     .bind(id, await sha256Hex(token), data.productId, data.label, now, data.days ? now + data.days * 86400000 : null).run();
-  return atelierJson({ id, url: `${new URL(request.url).origin}/atelier/${token}` }, 201);
+  return atelierJson({ id, url: `${new URL(request.url).origin}/a/${token}` }, 201);
 }
 export async function DELETE(request: Request) {
   const denied = await requireAtelierOwner(); if (denied) return denied;

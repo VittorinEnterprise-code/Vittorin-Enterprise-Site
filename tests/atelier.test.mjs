@@ -58,7 +58,7 @@ test("presentation settings accept the three company fonts and reject unsupporte
 test("private Atelier preserves company catalog, gates shares and checkout, and delivers only paid order snapshots", async (t) => {
   const { db, sqlite } = sqliteDatabase(); runtime.DB = db;
   const blobs = new Map(); runtime.BUCKET = { async put(key, stream) { blobs.set(key, await new Response(stream).arrayBuffer()); }, async get(key) { const data = blobs.get(key); return data ? { size: data.byteLength, body: new Blob([data]).stream() } : null; } };
-  let privateContent, mainContent, portfolioKey, productKey, uploaded;
+  let privateContent, mainContent, portfolioKey, productKey, uploaded, oldKey, productGrantId;
   await t.test("owner endpoints fail closed and cross-site writes are rejected", async () => {
     runtime.owner = false;
     assert.equal((await a.contentApi.GET()).status, 401);
@@ -107,7 +107,10 @@ test("private Atelier preserves company catalog, gates shares and checkout, and 
     const full = await a.linksApi.POST(request("POST", { productId: null, label: "Collection", days: 0 })); assert.equal(full.status, 201);
     portfolioKey = new URL((await full.json()).url).pathname.split("/").pop();
     const one = await a.linksApi.POST(request("POST", { productId: "castle", label: "Castle only", days: 7 })); assert.equal(one.status, 201);
-    productKey = new URL((await one.json()).url).pathname.split("/").pop();
+    const oneBody = await one.json(); productGrantId = oneBody.id;
+    productKey = new URL(oneBody.url).pathname.split("/").pop();
+    assert.match(oneBody.url, /\/a\/[A-Za-z0-9_-]{22}$/);
+    assert.equal(portfolioKey.length, 22); assert.equal(productKey.length, 22);
     assert.equal(await a.readAtelierGrant(db, "guess"), null);
     assert.equal(await a.canBuyCatalogItems(db, ["castle"]), false);
     assert.equal(await a.canBuyCatalogItems(db, ["castle"], productKey), true);
@@ -125,6 +128,39 @@ test("private Atelier preserves company catalog, gates shares and checkout, and 
     assert.equal(await a.readAtelierGrant(db, raw), null);
     assert.equal(await a.canBuyCatalogItems(db, ["castle"], raw), false);
     assert.equal((await a.linksApi.POST(request("POST", { productId: "secret-draft", label: "Hidden", days: 0 }))).status, 400);
+  });
+  await t.test("legacy 64-character links coexist with short grants and preserve their original scope and expiration", async () => {
+    oldKey = "a1".repeat(32);
+    const hash = async (text) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((v) => v.toString(16).padStart(2, "0")).join("");
+    sqlite.prepare("INSERT INTO atelier_links (id, token_hash, product_id, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run("legacy-collection", await hash(oldKey), null, "Original collection", Date.now(), Date.now() + 86400000);
+    assert.ok(await a.readAtelierGrant(db, oldKey));
+    assert.equal(await a.canBuyCatalogItems(db, ["castle", "commission"], oldKey), true);
+    assert.equal(await a.readAtelierGrant(db, oldKey, Date.now() + 2 * 86400000), null);
+    const legacy = await a.legacyAtelierPage({ params: Promise.resolve({ token: oldKey }) });
+    assert.equal(legacy.props.atelierPath, `/atelier/${oldKey}`);
+    assert.deepEqual(legacy.props.content.products.map((p) => p.id), ["castle", "commission"]);
+    const product = await a.legacyProductPage({ params: Promise.resolve({ token: oldKey, slug: "castle" }) });
+    assert.equal(product.props.atelierKey, oldKey); assert.equal(product.props.storefrontPath, `/atelier/${oldKey}`);
+    assert.equal(product.props.product.id, "castle");
+  });
+  await t.test("short routes keep their address and open either the collection or the scoped product directly", async () => {
+    const collection = await a.shortAtelierPage({ params: Promise.resolve({ token: portfolioKey }) });
+    assert.equal(collection.props.atelierPath, `/a/${portfolioKey}`);
+    assert.deepEqual(collection.props.content.products.map((p) => p.id), ["castle", "commission"]);
+    const direct = await a.shortAtelierPage({ params: Promise.resolve({ token: productKey }) });
+    assert.equal(direct.props.product.id, "castle"); assert.equal(direct.props.atelierKey, productKey);
+    assert.equal(direct.props.storefrontPath, `/a/${productKey}`);
+    assert.equal(direct.props.content, undefined);
+    const nested = await a.shortProductPage({ params: Promise.resolve({ token: portfolioKey, slug: "commission" }) });
+    assert.equal(nested.props.product.id, "commission"); assert.equal(nested.props.storefrontPath, `/a/${portfolioKey}`);
+    await assert.rejects(a.shortProductPage({ params: Promise.resolve({ token: productKey, slug: "commission" }) }));
+    await assert.rejects(a.shortProductPage({ params: Promise.resolve({ token: portfolioKey, slug: "secret-draft" }) }));
+    await assert.rejects(a.shortAtelierPage({ params: Promise.resolve({ token: "guess" }) }));
+    const hidden = (await a.loadAtelierContent()).products.find((p) => p.id === "castle");
+    sqlite.prepare("UPDATE products SET is_visible=0 WHERE id=?").run(hidden.id);
+    await assert.rejects(a.shortAtelierPage({ params: Promise.resolve({ token: productKey }) }));
+    sqlite.prepare("UPDATE products SET is_visible=1 WHERE id=?").run(hidden.id);
   });
   await t.test("private uploads are inaccessible from public media; digital files stay out of shared payloads", async () => {
     const form = new FormData(); form.set("file", new File(["test-world-contents"], "Meu mundo.zip", { type: "application/zip" }));
@@ -150,6 +186,12 @@ test("private Atelier preserves company catalog, gates shares and checkout, and 
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM payment_orders").get().n, 0);
     const order = await a.createCommerceOrder({ ...input, atelierKey: productKey }); assert.equal(order.totalCents, 2000);
     const again = await a.createCommerceOrder({ ...input, atelierKey: productKey }); assert.equal(again.id, order.id);
+    const checkoutRequest = (atelierKey) => new Request(runtime.PUBLIC_SITE_URL + "/api/checkout/orders", { method: "POST", headers: { origin: runtime.PUBLIC_SITE_URL, "content-type": "application/json", "x-checkout-request": "1" }, body: JSON.stringify({ ...input, atelierKey }) });
+    const shortCheckout = await a.ordersApi.POST(checkoutRequest(productKey));
+    assert.equal(shortCheckout.status, 201); assert.equal((await shortCheckout.json()).order.id, order.id);
+    const legacyCheckout = await a.ordersApi.POST(checkoutRequest(oldKey));
+    assert.equal(legacyCheckout.status, 201); assert.equal((await legacyCheckout.json()).order.id, order.id);
+    assert.equal((await a.ordersApi.POST(checkoutRequest("invalid-key"))).status, 400);
     const files = () => a.readPaidAtelierFiles(db, order.id, order.publicToken);
     assert.equal((await files()).length, 0);
     sqlite.prepare("UPDATE payment_orders SET status='paid' WHERE id=?").run(order.id);
@@ -174,5 +216,25 @@ test("private Atelier preserves company catalog, gates shares and checkout, and 
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM atelier_orders WHERE order_id=?").get(mainOrder.id).n, 0);
     assert.deepEqual(new Set((await a.listCommerceOrdersForAdmin(100, "atelier")).map((o) => o.id)), new Set([order.id, commission.id]));
   });
+  await t.test("expiry and revocation close short pages and checkout without removing purchases or legacy grants", async () => {
+    const orderCount = sqlite.prepare("SELECT COUNT(*) AS n FROM payment_orders").get().n;
+    sqlite.prepare("UPDATE atelier_links SET expires_at=? WHERE id=?").run(Date.now() - 1, productGrantId);
+    await assert.rejects(a.shortAtelierPage({ params: Promise.resolve({ token: productKey }) }));
+    assert.equal(await a.canBuyCatalogItems(db, ["castle"], productKey), false);
+    sqlite.prepare("UPDATE atelier_links SET expires_at=NULL WHERE id=?").run(productGrantId);
+    assert.equal((await a.linksApi.DELETE(request("DELETE", { id: productGrantId }))).status, 200);
+    await assert.rejects(a.shortAtelierPage({ params: Promise.resolve({ token: productKey }) }));
+    await assert.rejects(a.legacyProductPage({ params: Promise.resolve({ token: productKey, slug: "castle" }) }));
+    assert.equal(await a.canBuyCatalogItems(db, ["castle"], productKey), false);
+    assert.ok(await a.readAtelierGrant(db, oldKey)); assert.ok(await a.readAtelierGrant(db, portfolioKey));
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM payment_orders").get().n, orderCount);
+  });
   sqlite.close();
+});
+
+test("short codes are URL-safe, random 128-bit values and malformed formats are rejected", () => {
+  const codes = Array.from({ length: 500 }, () => a.createAtelierToken());
+  assert.equal(new Set(codes).size, 500);
+  for (const code of codes) { assert.equal(code.length, 22); assert.match(code, a.ATELIER_TOKEN_PATTERN); assert.equal(Buffer.from(code, "base64url").byteLength, 16); }
+  for (const code of ["short", "a".repeat(21), "A".repeat(23), "a".repeat(63), "z".repeat(64), "a".repeat(21) + "/", "a".repeat(21) + "B"]) assert.equal(a.ATELIER_TOKEN_PATTERN.test(code), false);
 });

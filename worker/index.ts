@@ -36,7 +36,7 @@ const worker = {
       }, allowedWidths);
     }
     const response = await handler.fetch(request, env, ctx);
-    if (url.pathname === "/atelier" || url.pathname.startsWith("/atelier/") || url.pathname.startsWith("/studio") || url.pathname.startsWith("/api/checkout/orders/")) {
+    if (url.pathname === "/a" || url.pathname.startsWith("/a/") || url.pathname === "/atelier" || url.pathname.startsWith("/atelier/") || url.pathname.startsWith("/studio") || url.pathname.startsWith("/api/checkout/orders/")) {
       const headers = new Headers(response.headers);
       headers.set("Cache-Control", "no-store, private");
       headers.set("Referrer-Policy", "no-referrer");

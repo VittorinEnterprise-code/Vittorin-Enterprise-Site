@@ -1,11 +1,17 @@
 export * from "../lib/atelier-store";
 export * from "../lib/atelier-content";
 export * from "../lib/atelier-presentation";
+export * from "../lib/atelier-links";
 export { siteContentSchema } from "../lib/site-validation";
 export * from "../lib/content-store";
 export * from "../lib/site-content";
 export * from "../lib/commerce";
 export * as linksApi from "../app/studio/api/atelier/links/route";
+export * as ordersApi from "../app/api/checkout/orders/route";
+export { default as shortAtelierPage } from "../app/a/[token]/page";
+export { default as shortProductPage } from "../app/a/[token]/[slug]/page";
+export { default as legacyAtelierPage } from "../app/atelier/[token]/page";
+export { default as legacyProductPage } from "../app/atelier/[token]/[slug]/page";
 export * as contentApi from "../app/studio/api/atelier/route";
 export * as uploadApi from "../app/studio/api/atelier/files/route";
 export * as downloadsApi from "../app/api/checkout/orders/[id]/downloads/route";

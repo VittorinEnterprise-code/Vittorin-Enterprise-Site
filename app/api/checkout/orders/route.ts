@@ -8,9 +8,10 @@ import {
   requireNewOrderConfiguration,
 } from "@/lib/commerce-config";
 import { readBoundedJson } from "@/lib/mercado-pago";
+import { ATELIER_TOKEN_PATTERN } from "@/lib/atelier-links";
 
 const createOrderSchema = z.object({
-  atelierKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  atelierKey: z.string().regex(ATELIER_TOKEN_PATTERN).optional(),
   requestId: z.string().uuid(),
   email: z.string().trim().email().max(254),
   items: z.array(z.object({
